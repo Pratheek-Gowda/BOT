@@ -86,6 +86,11 @@ export default function HomePage() {
   const [theme, setTheme] = useState<'light' | 'dark'>('light');
   const [sidebarOpen, setSidebarOpen] = useState(false);
 
+  const [userName, setUserName] = useState('');
+  const [nameModalOpen, setNameModalOpen] = useState(false);
+  const [nameInput, setNameInput] = useState('');
+  const [nameLoading, setNameLoading] = useState(false);
+
   const [history, setHistory] = useState<ChatLog[]>([]);
   const [activeLogId, setActiveLogId] = useState<number | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
@@ -96,6 +101,7 @@ export default function HomePage() {
 
   const [usedCount, setUsedCount] = useState(0);
   const [limit, setLimit] = useState(5);
+  const [blocked, setBlocked] = useState(false);
   const [unlocked, setUnlocked] = useState(false);
 
   const [pinModalOpen, setPinModalOpen] = useState(false);
@@ -126,10 +132,55 @@ export default function HomePage() {
         setHistory(Array.isArray(data.logs) ? data.logs : []);
         setUsedCount(Number(data.usedCount ?? 0));
         setLimit(Number(data.limit ?? 5));
+        setBlocked(Boolean(data.blocked));
         setUnlocked(Boolean(data.unlocked));
+
+        const serverName = String(data.userName || '').trim();
+        const localName = window.localStorage.getItem('pratheek_user_name') || '';
+        const finalName = serverName || localName;
+
+        if (finalName) {
+          setUserName(finalName);
+          if (!serverName && localName) {
+            saveNameToServer(localName);
+          }
+        } else {
+          setNameModalOpen(true);
+        }
       }
     } catch {
-      // Ignore initial load network errors quietly
+      const localName = window.localStorage.getItem('pratheek_user_name') || '';
+      if (localName) setUserName(localName);
+      else setNameModalOpen(true);
+    }
+  }
+
+  async function saveNameToServer(cleanName: string) {
+    try {
+      await fetch('/api/solve', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'set_name', name: cleanName }),
+      });
+    } catch {
+      // Quiet fallback
+    }
+  }
+
+  async function handleNameSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    const clean = nameInput.trim();
+    if (!clean || nameLoading) return;
+
+    setNameLoading(true);
+    try {
+      window.localStorage.setItem('pratheek_user_name', clean);
+      setUserName(clean);
+      await saveNameToServer(clean);
+      setNameModalOpen(false);
+      setNameInput('');
+    } finally {
+      setNameLoading(false);
     }
   }
 
@@ -162,8 +213,18 @@ export default function HomePage() {
   }
 
   async function sendQuestion(promptText?: string) {
+    if (!userName) {
+      setNameModalOpen(true);
+      return;
+    }
+
     const text = (promptText ?? input).trim();
     if (!text || loading) return;
+
+    if (blocked || limit === 0) {
+      setError('Your access is currently paused (limit set to 0) by admin.');
+      return;
+    }
 
     if (!unlocked && usedCount >= limit) {
       setPinModalOpen(true);
@@ -194,7 +255,13 @@ export default function HomePage() {
       if (res.status === 403 && data.limitReached) {
         setMessages((prev) => prev.filter((m) => m.id !== userMsg.id));
         setUsedCount(Number(data.usedCount ?? limit));
-        setPinModalOpen(true);
+        if (data.blocked) {
+          setBlocked(true);
+          setLimit(0);
+          setError(data.error || 'Your question limit is set to 0.');
+        } else {
+          setPinModalOpen(true);
+        }
         return;
       }
 
@@ -215,6 +282,7 @@ export default function HomePage() {
 
       setMessages((prev) => [...prev, botMsg]);
       setUsedCount(Number(data.usedCount ?? usedCount + 1));
+      if (typeof data.limit === 'number') setLimit(data.limit);
       setUnlocked(Boolean(data.unlocked));
 
       if (data.entry) {
@@ -264,8 +332,10 @@ export default function HomePage() {
     setTimeout(() => setCopiedId(null), 1500);
   }
 
-  const remaining = Math.max(0, limit - usedCount);
-  const progressPct = Math.min(100, Math.round((usedCount / limit) * 100));
+  const effectiveLimit = blocked ? 0 : limit;
+  const remaining = Math.max(0, effectiveLimit - usedCount);
+  const progressPct =
+    effectiveLimit > 0 ? Math.min(100, Math.round((usedCount / effectiveLimit) * 100)) : 100;
 
   return (
     <div className="app-shell" data-theme={theme}>
@@ -326,7 +396,12 @@ export default function HomePage() {
 
         {/* Usage / PIN Footer */}
         <div className="usage-card">
-          {unlocked ? (
+          {blocked || effectiveLimit === 0 ? (
+            <div className="usage-row">
+              <span>Account Limit</span>
+              <strong>0 (Paused)</strong>
+            </div>
+          ) : unlocked ? (
             <div className="unlocked-badge">
               <div className="unlocked-left">
                 <span className="status-dot green" />
@@ -339,7 +414,7 @@ export default function HomePage() {
               <div className="usage-row">
                 <span>Free Questions</span>
                 <strong>
-                  {Math.min(usedCount, limit)} / {limit}
+                  {Math.min(usedCount, effectiveLimit)} / {effectiveLimit}
                 </strong>
               </div>
               <div className="progress-track">
@@ -370,14 +445,22 @@ export default function HomePage() {
             </button>
             <div>
               <h1 className="topbar-title">Pratheek&apos;s Bot</h1>
-              <span className="topbar-sub">Pratheek Enterprises · Smart Daily Assistant</span>
+              <span className="topbar-sub">
+                {userName
+                  ? `Hi, ${userName} · Pratheek Enterprises`
+                  : 'Pratheek Enterprises · Smart Daily Assistant'}
+              </span>
             </div>
           </div>
 
           <div className="topbar-right">
-            <span className={`status-pill ${unlocked ? 'unlimited' : ''}`}>
-              <span className={`status-dot ${unlocked ? 'green' : 'blue'}`} />
-              {unlocked ? 'Unlimited' : `${remaining} left`}
+            <span className={`status-pill ${unlocked && !blocked ? 'unlimited' : ''}`}>
+              <span className={`status-dot ${unlocked && !blocked ? 'green' : 'blue'}`} />
+              {blocked || effectiveLimit === 0
+                ? '0 left'
+                : unlocked
+                ? 'Unlimited'
+                : `${remaining} left`}
             </span>
             <button className="theme-btn" onClick={toggleTheme} aria-label="Toggle theme">
               {theme === 'light' ? '☾ Dark' : '☀ Bright'}
@@ -392,6 +475,7 @@ export default function HomePage() {
                 <span className="sparkle">✦</span> PRATHEEK ENTERPRISES AI
               </div>
               <h2 className="welcome-title">
+                {userName ? `Welcome, ${userName}! ` : ''}
                 What can <span className="gradient-text">Pratheek&apos;s Bot</span> help you with today?
               </h2>
               <p className="welcome-sub">
@@ -432,7 +516,7 @@ export default function HomePage() {
                   {msg.role === 'assistant' && <div className="avatar bot-avatar">PE</div>}
                   <div className={`msg-bubble ${msg.role}`}>
                     <div className="msg-sender">
-                      {msg.role === 'user' ? 'You' : "Pratheek's Bot"}
+                      {msg.role === 'user' ? userName || 'You' : "Pratheek's Bot"}
                     </div>
                     <div className="msg-content">{renderFormattedText(msg.content)}</div>
                     {msg.role === 'assistant' && (
@@ -451,7 +535,11 @@ export default function HomePage() {
                       </div>
                     )}
                   </div>
-                  {msg.role === 'user' && <div className="avatar user-avatar">You</div>}
+                  {msg.role === 'user' && (
+                    <div className="avatar user-avatar">
+                      {(userName || 'You').slice(0, 2).toUpperCase()}
+                    </div>
+                  )}
                 </div>
               ))}
 
@@ -477,9 +565,13 @@ export default function HomePage() {
 
         {/* Bottom Floating Composer */}
         <footer className="composer-wrap">
-          {!unlocked && remaining === 0 ? (
+          {blocked || effectiveLimit === 0 ? (
             <div className="locked-bar">
-              <span>You&apos;ve used all {limit} free questions.</span>
+              <span>Your question limit is currently set to 0 by Pratheek Enterprises.</span>
+            </div>
+          ) : !unlocked && remaining === 0 ? (
+            <div className="locked-bar">
+              <span>You&apos;ve used all {effectiveLimit} free questions.</span>
               <button className="primary-btn" onClick={() => setPinModalOpen(true)}>
                 Enter PIN to Continue
               </button>
@@ -525,6 +617,41 @@ export default function HomePage() {
         </footer>
       </main>
 
+      {/* Welcome Name Modal (Free — Does Not Use Any Question Quota) */}
+      {nameModalOpen && (
+        <div className="modal-overlay">
+          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-badge">WELCOME TO PRATHEEK ENTERPRISES</div>
+            <h3 className="modal-title">What is your name?</h3>
+            <p className="modal-desc">
+              Enter your name to start chatting with Pratheek&apos;s Bot. This won&apos;t count
+              toward your {limit} free questions.
+            </p>
+            <form onSubmit={handleNameSubmit}>
+              <input
+                type="text"
+                maxLength={50}
+                autoFocus
+                required
+                className="name-input"
+                placeholder="Enter your name..."
+                value={nameInput}
+                onChange={(e) => setNameInput(e.target.value)}
+              />
+              <div className="modal-actions">
+                <button
+                  type="submit"
+                  className="primary-btn"
+                  disabled={nameLoading || !nameInput.trim()}
+                >
+                  {nameLoading ? 'Starting...' : 'Start Chatting →'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
       {/* PIN Unlock Modal */}
       {pinModalOpen && (
         <div className="modal-overlay" onClick={() => setPinModalOpen(false)}>
@@ -532,8 +659,8 @@ export default function HomePage() {
             <div className="modal-badge">PRATHEEK ENTERPRISES</div>
             <h3 className="modal-title">Unlock Unlimited Access</h3>
             <p className="modal-desc">
-              Free visitors are limited to {limit} questions. Enter your access PIN to unlock
-              unlimited chats with Pratheek&apos;s Bot.
+              Free visitors are limited to {effectiveLimit} questions. Enter your access PIN to
+              unlock unlimited chats with Pratheek&apos;s Bot.
             </p>
             <form onSubmit={handleUnlock}>
               <input
@@ -647,7 +774,6 @@ export default function HomePage() {
           color: var(--text);
         }
 
-        /* Soft Aurora Ambient Blobs */
         .ambient-glow {
           position: fixed;
           border-radius: 50%;
@@ -677,7 +803,6 @@ export default function HomePage() {
           background: var(--glow-3);
         }
 
-        /* Sidebar */
         .sidebar {
           position: relative;
           z-index: 30;
@@ -900,7 +1025,6 @@ export default function HomePage() {
           font-weight: 700;
         }
 
-        /* Main Panel */
         .main-panel {
           position: relative;
           z-index: 10;
@@ -982,7 +1106,6 @@ export default function HomePage() {
           padding: 8px 10px;
         }
 
-        /* Chat Scroll & Welcome */
         .chat-scroll {
           flex: 1;
           overflow-y: auto;
@@ -1087,7 +1210,6 @@ export default function HomePage() {
           line-height: 1.48;
         }
 
-        /* Messages */
         .messages-wrap {
           max-width: 820px;
           margin: 0 auto;
@@ -1202,7 +1324,6 @@ export default function HomePage() {
           background: rgba(16, 185, 129, 0.1);
         }
 
-        /* Animated Typing Dots */
         .typing-bubble {
           min-width: 110px;
         }
@@ -1236,7 +1357,6 @@ export default function HomePage() {
           font-weight: 600;
         }
 
-        /* Bottom Floating Composer */
         .composer-wrap {
           padding: 14px 24px 20px;
           background: linear-gradient(to top, var(--bg) 60%, transparent);
@@ -1353,7 +1473,6 @@ export default function HomePage() {
           background: var(--surface-hover);
         }
 
-        /* Modal */
         .modal-overlay {
           position: fixed;
           inset: 0;
@@ -1394,6 +1513,21 @@ export default function HomePage() {
           font-size: 13.5px;
           color: var(--muted);
           line-height: 1.55;
+        }
+        .name-input {
+          width: 100%;
+          padding: 13px 15px;
+          border-radius: 14px;
+          border: 1.5px solid var(--border-strong);
+          background: var(--bg);
+          color: var(--text);
+          font-size: 15px;
+          font-weight: 600;
+          outline: none;
+          transition: border-color 0.15s ease;
+        }
+        .name-input:focus {
+          border-color: var(--accent);
         }
         .pin-input {
           width: 100%;
