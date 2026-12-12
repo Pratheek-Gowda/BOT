@@ -7,8 +7,6 @@
     "start": "next start"
   },
   "dependencies": {
-    "ai": "^6.0.0",
-    "@ai-sdk/openai": "^1.0.0",
     "@neondatabase/serverless": "^0.10.4",
     "next": "^15.1.0",
     "react": "^19.0.0",
