@@ -1,7 +1,7 @@
 import { createOpenAI } from '@ai-sdk/openai';
 import { generateText } from 'ai';
 import { NextResponse } from 'next/server';
-import { sql } from '@/lib/db';
+import { sql } from '../../../lib/db';
 
 const neonGateway = createOpenAI({
   baseURL: `${process.env.NEON_AI_GATEWAY_BASE_URL}/v1`,
@@ -10,15 +10,12 @@ const neonGateway = createOpenAI({
 
 const MODEL = 'gpt-oss-20b';
 
-export async function POST(req) {
+export async function POST(req: Request) {
   try {
     const { question } = await req.json();
 
     if (!question || typeof question !== 'string' || !question.trim()) {
-      return NextResponse.json(
-        { error: 'Enter a prompt or task.' },
-        { status: 400 }
-      );
+      return NextResponse.json({ error: 'Enter a prompt or task.' }, { status: 400 });
     }
 
     const result = await generateText({
@@ -41,7 +38,7 @@ export async function POST(req) {
       model: MODEL,
       usage: { inputTokens, outputTokens },
     });
-  } catch (err) {
+  } catch (err: unknown) {
     const message = err instanceof Error ? err.message : 'Request failed';
     return NextResponse.json({ error: message }, { status: 500 });
   }
@@ -56,7 +53,7 @@ export async function GET() {
       LIMIT 10
     `;
     return NextResponse.json({ logs: rows });
-  } catch (err) {
+  } catch (err: unknown) {
     const message = err instanceof Error ? err.message : 'Failed to load logs';
     return NextResponse.json({ error: message }, { status: 500 });
   }
