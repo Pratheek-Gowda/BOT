@@ -19,6 +19,13 @@ interface Message {
   tokens?: { input: number; output: number };
 }
 
+interface KatexGlobal {
+  renderToString: (
+    tex: string,
+    options?: { displayMode?: boolean; throwOnError?: boolean }
+  ) => string;
+}
+
 const SUGGESTIONS = [
   {
     tag: 'Writing',
@@ -58,35 +65,133 @@ const SUGGESTIONS = [
   },
 ];
 
-/**
- * Renders inline Markdown syntax: **bold**, *italic*, and `inline code`.
- */
-function renderInline(text: string): React.ReactNode[] {
-  const parts = text.split(/(\*\*[^*]+\*\*|\*[^*\n]+\*|`[^`]+`)/g);
-  return parts.map((part, idx) => {
-    if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
-      return <strong key={idx}>{part.slice(2, -2)}</strong>;
+function getKatex(): KatexGlobal | null {
+  if (typeof window === 'undefined') return null;
+  return (window as unknown as { katex?: KatexGlobal }).katex ?? null;
+}
+
+function renderMathHtml(tex: string, displayMode: boolean): string | null {
+  const katex = getKatex();
+  if (!katex) return null;
+  try {
+    return katex.renderToString(tex.trim(), {
+      displayMode,
+      throwOnError: false,
+    });
+  } catch {
+    return null;
+  }
+}
+
+function renderInline(text: string, katexReady: boolean): React.ReactNode[] {
+  // Match display/inline LaTeX, bold, italic, and inline code
+  const tokenRegex =
+    /(\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]|\\\([\s\S]+?\\\)|\$(?!\s)([^$\n]+?)(?<!\s)\$|\*\*[^*]+\*\*|\*[^*\n]+\*|`[^`]+`)/g;
+
+  const parts = text.split(tokenRegex);
+  const result: React.ReactNode[] = [];
+
+  for (let idx = 0; idx < parts.length; idx++) {
+    const part = parts[idx];
+    if (!part) continue;
+
+    // Skip the inner capture group produced by $(...)$
+    if (
+      idx > 0 &&
+      parts[idx - 1]?.startsWith('$') &&
+      parts[idx - 1]?.endsWith('$') &&
+      !parts[idx - 1]?.startsWith('$$') &&
+      parts[idx - 1].slice(1, -1) === part
+    ) {
+      continue;
     }
+
+    // Display math: $$...$$ or \[...\]
+    if (
+      (part.startsWith('$$') && part.endsWith('$$')) ||
+      (part.startsWith('\\[') && part.endsWith('\\]'))
+    ) {
+      const tex = part.slice(2, -2);
+      const html = katexReady ? renderMathHtml(tex, true) : null;
+      if (html) {
+        result.push(
+          <span
+            key={idx}
+            className="math-display"
+            dangerouslySetInnerHTML={{ __html: html }}
+          />
+        );
+      } else {
+        result.push(<code key={idx} className="inline-code">{tex}</code>);
+      }
+      continue;
+    }
+
+    // Inline math: \(...\)
+    if (part.startsWith('\\(') && part.endsWith('\\)')) {
+      const tex = part.slice(2, -2);
+      const html = katexReady ? renderMathHtml(tex, false) : null;
+      if (html) {
+        result.push(
+          <span
+            key={idx}
+            className="math-inline"
+            dangerouslySetInnerHTML={{ __html: html }}
+          />
+        );
+      } else {
+        result.push(<code key={idx} className="inline-code">{tex}</code>);
+      }
+      continue;
+    }
+
+    // Inline math: $...$ (skip plain currency like $20.00)
+    if (part.startsWith('$') && part.endsWith('$') && part.length > 2) {
+      const tex = part.slice(1, -1);
+      const looksLikeCurrency = /^\d[\d,.]*$/.test(tex.trim());
+      if (!looksLikeCurrency && katexReady) {
+        const html = renderMathHtml(tex, false);
+        if (html) {
+          result.push(
+            <span
+              key={idx}
+              className="math-inline"
+              dangerouslySetInnerHTML={{ __html: html }}
+            />
+          );
+          continue;
+        }
+      }
+      result.push(<React.Fragment key={idx}>{part}</React.Fragment>);
+      continue;
+    }
+
+    if (part.startsWith('**') && part.endsWith('**')) {
+      result.push(<strong key={idx}>{part.slice(2, -2)}</strong>);
+      continue;
+    }
+
     if (part.startsWith('*') && part.endsWith('*') && part.length > 2) {
-      return <em key={idx}>{part.slice(1, -1)}</em>;
+      result.push(<em key={idx}>{part.slice(1, -1)}</em>);
+      continue;
     }
-    if (part.startsWith('`') && part.endsWith('`') && part.length > 2) {
-      return (
+
+    if (part.startsWith('`') && part.endsWith('`')) {
+      result.push(
         <code key={idx} className="inline-code">
           {part.slice(1, -1)}
         </code>
       );
+      continue;
     }
-    return <React.Fragment key={idx}>{part}</React.Fragment>;
-  });
+
+    result.push(<React.Fragment key={idx}>{part}</React.Fragment>);
+  }
+
+  return result;
 }
 
-/**
- * Parses block-level Markdown (fenced code blocks, tables, headings,
- * horizontal rules, bullet lists, numbered lists, and paragraphs)
- * into cleanly aligned HTML elements.
- */
-function renderFormattedText(text: string): React.ReactNode[] {
+function renderFormattedText(text: string, katexReady: boolean) {
   const lines = text.split('\n');
   const blocks: React.ReactNode[] = [];
   let i = 0;
@@ -95,7 +200,7 @@ function renderFormattedText(text: string): React.ReactNode[] {
     const line = lines[i];
     const trimmed = line.trim();
 
-    // 1. Fenced code blocks (```lang ... ```)
+    // 1. Fenced code block (``` ... ```)
     if (trimmed.startsWith('```')) {
       const codeLines: string[] = [];
       i++;
@@ -103,7 +208,7 @@ function renderFormattedText(text: string): React.ReactNode[] {
         codeLines.push(lines[i]);
         i++;
       }
-      if (i < lines.length) i++; // Skip closing ```
+      if (i < lines.length) i++;
       blocks.push(
         <pre key={`code-${i}`} className="md-code-block">
           <code>{codeLines.join('\n')}</code>
@@ -112,23 +217,52 @@ function renderFormattedText(text: string): React.ReactNode[] {
       continue;
     }
 
-    // 2. Markdown tables (lines starting with |)
-    if (trimmed.startsWith('|') && trimmed.includes('|', 1)) {
+    // 2. Multi-line Display Math block ($$ ... $$ or \[ ... \])
+    if (trimmed === '$$' || trimmed === '\\[') {
+      const endToken = trimmed === '$$' ? '$$' : '\\]';
+      const mathLines: string[] = [];
+      i++;
+      while (i < lines.length && lines[i].trim() !== endToken) {
+        mathLines.push(lines[i]);
+        i++;
+      }
+      if (i < lines.length) i++;
+      const tex = mathLines.join('\n');
+      const html = katexReady ? renderMathHtml(tex, true) : null;
+      blocks.push(
+        html ? (
+          <div
+            key={`math-${i}`}
+            className="math-block"
+            dangerouslySetInnerHTML={{ __html: html }}
+          />
+        ) : (
+          <pre key={`math-${i}`} className="md-code-block">
+            <code>{tex}</code>
+          </pre>
+        )
+      );
+      continue;
+    }
+
+    // 3. Markdown Table block (| col | col |)
+    if (trimmed.startsWith('|') && trimmed.endsWith('|')) {
       const tableLines: string[] = [];
       while (
         i < lines.length &&
         lines[i].trim().startsWith('|') &&
-        lines[i].trim().includes('|', 1)
+        lines[i].trim().endsWith('|')
       ) {
         tableLines.push(lines[i].trim());
         i++;
       }
 
       if (tableLines.length >= 2) {
-        const parseRow = (row: string) => {
-          const cleaned = row.replace(/^\|/, '').replace(/\|$/, '');
-          return cleaned.split('|').map((cell) => cell.trim());
-        };
+        const parseRow = (row: string) =>
+          row
+            .slice(1, -1)
+            .split('|')
+            .map((cell) => cell.trim());
 
         const headers = parseRow(tableLines[0]);
         const isSeparator = /^\|?[\s:-]+\|/.test(tableLines[1]);
@@ -140,7 +274,7 @@ function renderFormattedText(text: string): React.ReactNode[] {
               <thead>
                 <tr>
                   {headers.map((h, idx) => (
-                    <th key={idx}>{renderInline(h)}</th>
+                    <th key={idx}>{renderInline(h, katexReady)}</th>
                   ))}
                 </tr>
               </thead>
@@ -148,7 +282,7 @@ function renderFormattedText(text: string): React.ReactNode[] {
                 {bodyRows.map((row, rIdx) => (
                   <tr key={rIdx}>
                     {headers.map((_, cIdx) => (
-                      <td key={cIdx}>{renderInline(row[cIdx] || '')}</td>
+                      <td key={cIdx}>{renderInline(row[cIdx] || '', katexReady)}</td>
                     ))}
                   </tr>
                 ))}
@@ -157,34 +291,30 @@ function renderFormattedText(text: string): React.ReactNode[] {
           </div>
         );
         continue;
-      } else {
-        // Fallback if a single stray pipe line appears
-        blocks.push(<div key={`p-pipe-${i}`}>{renderInline(tableLines[0])}</div>);
-        continue;
       }
     }
 
-    // 3. Horizontal rules (--- or ***)
-    if (/^(-{3,}|\*{3,})$/.test(trimmed)) {
+    // 4. Horizontal rule (---)
+    if (/^---+$/.test(trimmed)) {
       blocks.push(<hr key={`hr-${i}`} className="md-hr" />);
       i++;
       continue;
     }
 
-    // 4. Headings (#, ##, ###, ####)
+    // 5. Headings (#, ##, ###, ####)
     const headingMatch = trimmed.match(/^(#{1,4})\s+(.+)$/);
     if (headingMatch) {
-      const level = headingMatch[1].length;
+      const level = Math.min(3, headingMatch[1].length);
       blocks.push(
         <div key={`h-${i}`} className={`md-heading md-h${level}`}>
-          {renderInline(headingMatch[2])}
+          {renderInline(headingMatch[2], katexReady)}
         </div>
       );
       i++;
       continue;
     }
 
-    // 5. Unordered bullet lists (- or *)
+    // 6. Bullet list items (- or *)
     if (/^[-*]\s+/.test(trimmed)) {
       const listItems: string[] = [];
       while (i < lines.length && /^[-*]\s+/.test(lines[i].trim())) {
@@ -194,14 +324,14 @@ function renderFormattedText(text: string): React.ReactNode[] {
       blocks.push(
         <ul key={`ul-${i}`} className="md-list">
           {listItems.map((item, idx) => (
-            <li key={idx}>{renderInline(item)}</li>
+            <li key={idx}>{renderInline(item, katexReady)}</li>
           ))}
         </ul>
       );
       continue;
     }
 
-    // 6. Ordered numbered lists (1. 2. 3.)
+    // 7. Numbered list items (1. 2. 3.)
     if (/^\d+\.\s+/.test(trimmed)) {
       const listItems: string[] = [];
       while (i < lines.length && /^\d+\.\s+/.test(lines[i].trim())) {
@@ -209,19 +339,19 @@ function renderFormattedText(text: string): React.ReactNode[] {
         i++;
       }
       blocks.push(
-        <ol key={`ol-${i}`} className="md-list md-ol">
+        <ol key={`ol-${i}`} className="md-list">
           {listItems.map((item, idx) => (
-            <li key={idx}>{renderInline(item)}</li>
+            <li key={idx}>{renderInline(item, katexReady)}</li>
           ))}
         </ol>
       );
       continue;
     }
 
-    // 7. Standard paragraph line or blank spacer
+    // 8. Normal paragraph / blank spacing
     blocks.push(
       <div key={`p-${i}`} style={{ minHeight: trimmed === '' ? '0.6rem' : undefined }}>
-        {renderInline(line)}
+        {renderInline(line, katexReady)}
       </div>
     );
     i++;
@@ -233,6 +363,7 @@ function renderFormattedText(text: string): React.ReactNode[] {
 export default function HomePage() {
   const [theme, setTheme] = useState<'light' | 'dark'>('light');
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [katexReady, setKatexReady] = useState(false);
 
   const [userName, setUserName] = useState('');
   const [nameModalOpen, setNameModalOpen] = useState(false);
@@ -259,6 +390,35 @@ export default function HomePage() {
 
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
+
+  // Load KaTeX CSS & JS from CDN once for real textbook math rendering
+  useEffect(() => {
+    if (getKatex()) {
+      setKatexReady(true);
+      return;
+    }
+
+    if (!document.getElementById('katex-css')) {
+      const link = document.createElement('link');
+      link.id = 'katex-css';
+      link.rel = 'stylesheet';
+      link.href = 'https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css';
+      document.head.appendChild(link);
+    }
+
+    const existingScript = document.getElementById('katex-js') as HTMLScriptElement | null;
+    if (existingScript) {
+      existingScript.addEventListener('load', () => setKatexReady(true));
+      return;
+    }
+
+    const script = document.createElement('script');
+    script.id = 'katex-js';
+    script.src = 'https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js';
+    script.async = true;
+    script.onload = () => setKatexReady(true);
+    document.head.appendChild(script);
+  }, []);
 
   useEffect(() => {
     const savedTheme = window.localStorage.getItem('pratheek_theme');
@@ -508,16 +668,7 @@ export default function HomePage() {
         </div>
 
         <button className="new-chat-btn" onClick={startNewChat}>
-          <svg
-            width="16"
-            height="16"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2.4"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          >
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
             <line x1="12" y1="5" x2="12" y2="19" />
             <line x1="5" y1="12" x2="19" y2="12" />
           </svg>
@@ -594,15 +745,7 @@ export default function HomePage() {
               onClick={() => setSidebarOpen(true)}
               aria-label="Open history"
             >
-              <svg
-                width="18"
-                height="18"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2.2"
-                strokeLinecap="round"
-              >
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round">
                 <line x1="3" y1="6" x2="21" y2="6" />
                 <line x1="3" y1="12" x2="21" y2="12" />
                 <line x1="3" y1="18" x2="21" y2="18" />
@@ -683,7 +826,9 @@ export default function HomePage() {
                     <div className="msg-sender">
                       {msg.role === 'user' ? userName || 'You' : "Pratheek's Bot"}
                     </div>
-                    <div className="msg-content">{renderFormattedText(msg.content)}</div>
+                    <div className="msg-content">
+                      {renderFormattedText(msg.content, katexReady)}
+                    </div>
                     {msg.role === 'assistant' && (
                       <div className="msg-footer">
                         {msg.tokens && (
@@ -771,16 +916,7 @@ export default function HomePage() {
                 {loading ? (
                   <span className="spinner" />
                 ) : (
-                  <svg
-                    width="18"
-                    height="18"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="2.4"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  >
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
                     <line x1="22" y1="2" x2="11" y2="13" />
                     <polygon points="22 2 15 22 11 13 2 9 22 2" />
                   </svg>
@@ -1425,9 +1561,8 @@ export default function HomePage() {
           color: var(--accent);
         }
         .msg-bubble {
-          max-width: 82%;
+          max-width: 78%;
           min-width: 0;
-          overflow-wrap: break-word;
           padding: 14px 18px;
           border-radius: 20px;
           line-height: 1.6;
@@ -1466,27 +1601,49 @@ export default function HomePage() {
           color: #ffffff;
         }
 
-        /* Markdown Blocks: Tables, Headings, Lists, Dividers, Code Blocks */
+        /* Markdown & KaTeX Textbook Math Styles */
+        .math-inline {
+          display: inline-block;
+          vertical-align: middle;
+        }
+        .math-display,
+        .math-block {
+          display: block;
+          overflow-x: auto;
+          padding: 8px 4px;
+          margin: 8px 0;
+          text-align: center;
+        }
+        .md-code-block {
+          background: var(--code-bg);
+          color: var(--code-text);
+          padding: 12px 14px;
+          border-radius: 12px;
+          overflow-x: auto;
+          font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+          font-size: 12.5px;
+          line-height: 1.5;
+          margin: 10px 0;
+          border: 1px solid var(--border);
+        }
         .md-table-wrap {
           width: 100%;
           overflow-x: auto;
           margin: 12px 0;
           border-radius: 12px;
           border: 1px solid var(--border-strong);
-          background: var(--surface-solid);
         }
         .md-table {
           width: 100%;
           border-collapse: collapse;
-          font-size: 13px;
+          font-size: 13.5px;
           text-align: left;
         }
         .md-table th,
         .md-table td {
-          padding: 9px 12px;
+          padding: 10px 12px;
           border-bottom: 1px solid var(--border);
-          vertical-align: top;
-          line-height: 1.45;
+          vertical-align: middle;
         }
         .md-table th {
           background: var(--code-bg);
@@ -1496,9 +1653,6 @@ export default function HomePage() {
         }
         .md-table tr:last-child td {
           border-bottom: none;
-        }
-        .md-table tbody tr:hover td {
-          background: var(--surface-hover);
         }
         .md-heading {
           font-weight: 800;
@@ -1515,33 +1669,17 @@ export default function HomePage() {
           font-size: 14.5px;
           color: var(--accent);
         }
-        .md-h4 {
-          font-size: 13.5px;
-          color: var(--muted);
-        }
         .md-hr {
           border: none;
           border-top: 1px solid var(--border-strong);
-          margin: 14px 0;
+          margin: 12px 0;
         }
         .md-list {
-          margin: 8px 0;
-          padding-left: 22px;
+          margin: 6px 0;
+          padding-left: 20px;
         }
         .md-list li {
-          margin-bottom: 5px;
-        }
-        .md-code-block {
-          margin: 10px 0;
-          padding: 12px 14px;
-          border-radius: 12px;
-          background: var(--code-bg);
-          color: var(--code-text);
-          border: 1px solid var(--border);
-          overflow-x: auto;
-          font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-          font-size: 12.5px;
-          line-height: 1.5;
+          margin-bottom: 4px;
         }
 
         .msg-footer {
@@ -1889,7 +2027,7 @@ export default function HomePage() {
             padding: 10px 14px 16px;
           }
           .msg-bubble {
-            max-width: 88%;
+            max-width: 86%;
           }
           .avatar {
             display: none;
