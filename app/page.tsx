@@ -58,28 +58,176 @@ const SUGGESTIONS = [
   },
 ];
 
-function renderFormattedText(text: string) {
+/**
+ * Renders inline Markdown syntax: **bold**, *italic*, and `inline code`.
+ */
+function renderInline(text: string): React.ReactNode[] {
+  const parts = text.split(/(\*\*[^*]+\*\*|\*[^*\n]+\*|`[^`]+`)/g);
+  return parts.map((part, idx) => {
+    if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
+      return <strong key={idx}>{part.slice(2, -2)}</strong>;
+    }
+    if (part.startsWith('*') && part.endsWith('*') && part.length > 2) {
+      return <em key={idx}>{part.slice(1, -1)}</em>;
+    }
+    if (part.startsWith('`') && part.endsWith('`') && part.length > 2) {
+      return (
+        <code key={idx} className="inline-code">
+          {part.slice(1, -1)}
+        </code>
+      );
+    }
+    return <React.Fragment key={idx}>{part}</React.Fragment>;
+  });
+}
+
+/**
+ * Parses block-level Markdown (fenced code blocks, tables, headings,
+ * horizontal rules, bullet lists, numbered lists, and paragraphs)
+ * into cleanly aligned HTML elements.
+ */
+function renderFormattedText(text: string): React.ReactNode[] {
   const lines = text.split('\n');
-  return lines.map((line, lineIdx) => {
-    const parts = line.split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
-    return (
-      <div key={lineIdx} style={{ minHeight: line.trim() === '' ? '0.65rem' : undefined }}>
-        {parts.map((part, idx) => {
-          if (part.startsWith('**') && part.endsWith('**')) {
-            return <strong key={idx}>{part.slice(2, -2)}</strong>;
-          }
-          if (part.startsWith('`') && part.endsWith('`')) {
-            return (
-              <code key={idx} className="inline-code">
-                {part.slice(1, -1)}
-              </code>
-            );
-          }
-          return <React.Fragment key={idx}>{part}</React.Fragment>;
-        })}
+  const blocks: React.ReactNode[] = [];
+  let i = 0;
+
+  while (i < lines.length) {
+    const line = lines[i];
+    const trimmed = line.trim();
+
+    // 1. Fenced code blocks (```lang ... ```)
+    if (trimmed.startsWith('```')) {
+      const codeLines: string[] = [];
+      i++;
+      while (i < lines.length && !lines[i].trim().startsWith('```')) {
+        codeLines.push(lines[i]);
+        i++;
+      }
+      if (i < lines.length) i++; // Skip closing ```
+      blocks.push(
+        <pre key={`code-${i}`} className="md-code-block">
+          <code>{codeLines.join('\n')}</code>
+        </pre>
+      );
+      continue;
+    }
+
+    // 2. Markdown tables (lines starting with |)
+    if (trimmed.startsWith('|') && trimmed.includes('|', 1)) {
+      const tableLines: string[] = [];
+      while (
+        i < lines.length &&
+        lines[i].trim().startsWith('|') &&
+        lines[i].trim().includes('|', 1)
+      ) {
+        tableLines.push(lines[i].trim());
+        i++;
+      }
+
+      if (tableLines.length >= 2) {
+        const parseRow = (row: string) => {
+          const cleaned = row.replace(/^\|/, '').replace(/\|$/, '');
+          return cleaned.split('|').map((cell) => cell.trim());
+        };
+
+        const headers = parseRow(tableLines[0]);
+        const isSeparator = /^\|?[\s:-]+\|/.test(tableLines[1]);
+        const bodyRows = tableLines.slice(isSeparator ? 2 : 1).map(parseRow);
+
+        blocks.push(
+          <div key={`tbl-${i}`} className="md-table-wrap">
+            <table className="md-table">
+              <thead>
+                <tr>
+                  {headers.map((h, idx) => (
+                    <th key={idx}>{renderInline(h)}</th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {bodyRows.map((row, rIdx) => (
+                  <tr key={rIdx}>
+                    {headers.map((_, cIdx) => (
+                      <td key={cIdx}>{renderInline(row[cIdx] || '')}</td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        );
+        continue;
+      } else {
+        // Fallback if a single stray pipe line appears
+        blocks.push(<div key={`p-pipe-${i}`}>{renderInline(tableLines[0])}</div>);
+        continue;
+      }
+    }
+
+    // 3. Horizontal rules (--- or ***)
+    if (/^(-{3,}|\*{3,})$/.test(trimmed)) {
+      blocks.push(<hr key={`hr-${i}`} className="md-hr" />);
+      i++;
+      continue;
+    }
+
+    // 4. Headings (#, ##, ###, ####)
+    const headingMatch = trimmed.match(/^(#{1,4})\s+(.+)$/);
+    if (headingMatch) {
+      const level = headingMatch[1].length;
+      blocks.push(
+        <div key={`h-${i}`} className={`md-heading md-h${level}`}>
+          {renderInline(headingMatch[2])}
+        </div>
+      );
+      i++;
+      continue;
+    }
+
+    // 5. Unordered bullet lists (- or *)
+    if (/^[-*]\s+/.test(trimmed)) {
+      const listItems: string[] = [];
+      while (i < lines.length && /^[-*]\s+/.test(lines[i].trim())) {
+        listItems.push(lines[i].trim().replace(/^[-*]\s+/, ''));
+        i++;
+      }
+      blocks.push(
+        <ul key={`ul-${i}`} className="md-list">
+          {listItems.map((item, idx) => (
+            <li key={idx}>{renderInline(item)}</li>
+          ))}
+        </ul>
+      );
+      continue;
+    }
+
+    // 6. Ordered numbered lists (1. 2. 3.)
+    if (/^\d+\.\s+/.test(trimmed)) {
+      const listItems: string[] = [];
+      while (i < lines.length && /^\d+\.\s+/.test(lines[i].trim())) {
+        listItems.push(lines[i].trim().replace(/^\d+\.\s+/, ''));
+        i++;
+      }
+      blocks.push(
+        <ol key={`ol-${i}`} className="md-list md-ol">
+          {listItems.map((item, idx) => (
+            <li key={idx}>{renderInline(item)}</li>
+          ))}
+        </ol>
+      );
+      continue;
+    }
+
+    // 7. Standard paragraph line or blank spacer
+    blocks.push(
+      <div key={`p-${i}`} style={{ minHeight: trimmed === '' ? '0.6rem' : undefined }}>
+        {renderInline(line)}
       </div>
     );
-  });
+    i++;
+  }
+
+  return blocks;
 }
 
 export default function HomePage() {
@@ -360,7 +508,16 @@ export default function HomePage() {
         </div>
 
         <button className="new-chat-btn" onClick={startNewChat}>
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+          <svg
+            width="16"
+            height="16"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2.4"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          >
             <line x1="12" y1="5" x2="12" y2="19" />
             <line x1="5" y1="12" x2="19" y2="12" />
           </svg>
@@ -437,7 +594,15 @@ export default function HomePage() {
               onClick={() => setSidebarOpen(true)}
               aria-label="Open history"
             >
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round">
+              <svg
+                width="18"
+                height="18"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.2"
+                strokeLinecap="round"
+              >
                 <line x1="3" y1="6" x2="21" y2="6" />
                 <line x1="3" y1="12" x2="21" y2="12" />
                 <line x1="3" y1="18" x2="21" y2="18" />
@@ -606,7 +771,16 @@ export default function HomePage() {
                 {loading ? (
                   <span className="spinner" />
                 ) : (
-                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+                  <svg
+                    width="18"
+                    height="18"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2.4"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  >
                     <line x1="22" y1="2" x2="11" y2="13" />
                     <polygon points="22 2 15 22 11 13 2 9 22 2" />
                   </svg>
@@ -1251,7 +1425,9 @@ export default function HomePage() {
           color: var(--accent);
         }
         .msg-bubble {
-          max-width: 78%;
+          max-width: 82%;
+          min-width: 0;
+          overflow-wrap: break-word;
           padding: 14px 18px;
           border-radius: 20px;
           line-height: 1.6;
@@ -1289,6 +1465,85 @@ export default function HomePage() {
           background: rgba(255, 255, 255, 0.2);
           color: #ffffff;
         }
+
+        /* Markdown Blocks: Tables, Headings, Lists, Dividers, Code Blocks */
+        .md-table-wrap {
+          width: 100%;
+          overflow-x: auto;
+          margin: 12px 0;
+          border-radius: 12px;
+          border: 1px solid var(--border-strong);
+          background: var(--surface-solid);
+        }
+        .md-table {
+          width: 100%;
+          border-collapse: collapse;
+          font-size: 13px;
+          text-align: left;
+        }
+        .md-table th,
+        .md-table td {
+          padding: 9px 12px;
+          border-bottom: 1px solid var(--border);
+          vertical-align: top;
+          line-height: 1.45;
+        }
+        .md-table th {
+          background: var(--code-bg);
+          color: var(--code-text);
+          font-weight: 700;
+          white-space: nowrap;
+        }
+        .md-table tr:last-child td {
+          border-bottom: none;
+        }
+        .md-table tbody tr:hover td {
+          background: var(--surface-hover);
+        }
+        .md-heading {
+          font-weight: 800;
+          margin: 14px 0 6px;
+          line-height: 1.3;
+        }
+        .md-h1 {
+          font-size: 18px;
+        }
+        .md-h2 {
+          font-size: 16px;
+        }
+        .md-h3 {
+          font-size: 14.5px;
+          color: var(--accent);
+        }
+        .md-h4 {
+          font-size: 13.5px;
+          color: var(--muted);
+        }
+        .md-hr {
+          border: none;
+          border-top: 1px solid var(--border-strong);
+          margin: 14px 0;
+        }
+        .md-list {
+          margin: 8px 0;
+          padding-left: 22px;
+        }
+        .md-list li {
+          margin-bottom: 5px;
+        }
+        .md-code-block {
+          margin: 10px 0;
+          padding: 12px 14px;
+          border-radius: 12px;
+          background: var(--code-bg);
+          color: var(--code-text);
+          border: 1px solid var(--border);
+          overflow-x: auto;
+          font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+          font-size: 12.5px;
+          line-height: 1.5;
+        }
+
         .msg-footer {
           display: flex;
           align-items: center;
@@ -1634,7 +1889,7 @@ export default function HomePage() {
             padding: 10px 14px 16px;
           }
           .msg-bubble {
-            max-width: 86%;
+            max-width: 88%;
           }
           .avatar {
             display: none;
